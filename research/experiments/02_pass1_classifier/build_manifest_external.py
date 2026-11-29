@@ -8,9 +8,11 @@ Outputs under manifests/external/:
   manifest_external_mix_v1.parquet  (optional combined mix)
 
   manifest_openfake_jpeg_0-14.parquet  (JPEG paths on /primoz after extract)
-  manifest_all_v1.parquet              (XP pooled + OpenFake JPEG + DFBench train)
+  manifest_all_v1.parquet              (XP pooled + OpenFake JPEG 0-14 + DFBench train)
   manifest_sid_set_trainval.parquet    (SID_Set train+val JPEG paths)
   manifest_all_v2.parquet              (all_v1 + SID_Set)
+  manifest_all_v3.parquet              (all_v2 with OpenFake groups 0-23)
+  manifest_all_v4.parquet              (all_v3 + NTIRE train)
 
 Run full prep (extract + manifests):
   ./scripts/prepare_external_training_lj.sh
@@ -380,13 +382,42 @@ def _load_ntire_manifest(require_exists: bool) -> pd.DataFrame:
     raise FileNotFoundError(f"NTIRE missing under {NTIRE_ROOT} and no cached {cached}")
 
 
-def build_all_v4(seed: int = 0, require_exists: bool = True) -> pd.DataFrame:
-    """all_v3 (cached) + NTIRE in-the-wild train. Reuses the existing all_v3 parquet."""
+def build_all_v3(
+    xplainverse_pooled: Path,
+    seed: int = 0,
+    require_exists: bool = True,
+    openfake_max_group: int = 23,
+) -> pd.DataFrame:
+    """Submitted SigLIP mix: all_v2 with OpenFake groups 0-23."""
+    return build_all_v2(
+        xplainverse_pooled,
+        seed=seed,
+        require_exists=require_exists,
+        openfake_max_group=openfake_max_group,
+    )
+
+
+def build_all_v4(
+    xplainverse_pooled: Path,
+    seed: int = 0,
+    require_exists: bool = True,
+    openfake_max_group: int = 23,
+) -> pd.DataFrame:
+    """all_v3 + NTIRE in-the-wild train. Builds all_v3 if the parquet is missing."""
     all_v3_path = out_dir() / "manifest_all_v3.parquet"
-    if not all_v3_path.is_file():
-        raise FileNotFoundError(f"all_v3 manifest missing: {all_v3_path} (build all_v2 with OPENFAKE_MAX_GROUP=23 first)")
-    base = pd.read_parquet(all_v3_path)
-    print(f"all_v4 base (all_v3): {len(base)} rows")
+    if all_v3_path.is_file():
+        base = pd.read_parquet(all_v3_path)
+        print(f"all_v4 base (cached all_v3): {len(base)} rows")
+    else:
+        print("all_v4: manifest_all_v3.parquet missing — building all_v3")
+        base = build_all_v3(
+            xplainverse_pooled,
+            seed=seed,
+            require_exists=require_exists,
+            openfake_max_group=openfake_max_group,
+        )
+        base.to_parquet(all_v3_path)
+        print(f"wrote {all_v3_path}")
     ntire = _load_ntire_manifest(require_exists)
     ntire = ntire.drop(columns=["file_exists"], errors="ignore")
     # align columns
@@ -471,8 +502,8 @@ def build_mix_v1(
     return mix
 
 
-def _load_openfake_jpeg_manifest(require_exists: bool) -> pd.DataFrame:
-    maxg = _openfake_max_group()
+def _load_openfake_jpeg_manifest(require_exists: bool, max_group: int | None = None) -> pd.DataFrame:
+    maxg = _openfake_max_group() if max_group is None else max_group
     cached = out_dir() / f"manifest_openfake_jpeg_0-{maxg}.parquet"
     if cached.is_file() and require_exists:
         df = pd.read_parquet(cached)
@@ -496,8 +527,13 @@ def _load_dfbench_manifest(require_exists: bool) -> pd.DataFrame:
     raise FileNotFoundError(f"dfbench jsonl missing ({jsonl}) and no cached {cached}")
 
 
-def build_all_v1(xplainverse_pooled: Path, seed: int = 0, require_exists: bool = True) -> pd.DataFrame:
-    """Full combined training manifest: XP pooled + OpenFake JPEG 0-14 + DFBench train."""
+def build_all_v1(
+    xplainverse_pooled: Path,
+    seed: int = 0,
+    require_exists: bool = True,
+    openfake_max_group: int | None = None,
+) -> pd.DataFrame:
+    """XP pooled + OpenFake JPEG + DFBench train."""
     parts: list[pd.DataFrame] = []
 
     xp = pd.read_parquet(xplainverse_pooled)
@@ -505,7 +541,7 @@ def build_all_v1(xplainverse_pooled: Path, seed: int = 0, require_exists: bool =
     parts.append(xp)
     print(f"all_v1 base xplainverse: {len(xp)} rows")
 
-    of = _load_openfake_jpeg_manifest(require_exists)
+    of = _load_openfake_jpeg_manifest(require_exists, max_group=openfake_max_group)
     if len(of):
         parts.append(of.drop(columns=["file_exists"], errors="ignore"))
         print(f"all_v1 + openfake_jpeg: {len(of)}")
@@ -533,9 +569,19 @@ def _load_sid_set_manifest(require_exists: bool) -> pd.DataFrame:
     raise FileNotFoundError(f"SID_Set missing under {SID_SET_ROOT} and no cached {cached}")
 
 
-def build_all_v2(xplainverse_pooled: Path, seed: int = 0, require_exists: bool = True) -> pd.DataFrame:
+def build_all_v2(
+    xplainverse_pooled: Path,
+    seed: int = 0,
+    require_exists: bool = True,
+    openfake_max_group: int | None = None,
+) -> pd.DataFrame:
     """all_v1 + SID_Set train+val."""
-    all_v1 = build_all_v1(xplainverse_pooled, seed=seed, require_exists=require_exists)
+    all_v1 = build_all_v1(
+        xplainverse_pooled,
+        seed=seed,
+        require_exists=require_exists,
+        openfake_max_group=openfake_max_group,
+    )
     sid = _load_sid_set_manifest(require_exists)
     if not len(sid):
         return all_v1
@@ -551,12 +597,17 @@ def main() -> None:
         "--only",
         choices=[
             "openfake", "openfake_jpeg", "dfbench", "genimage", "sid_set", "ntire",
-            "mix", "all_v1", "all_v2", "all_v4", "all",
+            "mix", "all_v1", "all_v2", "all_v3", "all_v4", "all",
         ],
         default="all_v1",
     )
     parser.add_argument("--require-exists", action="store_true", default=False)
-    parser.add_argument("--openfake-max-group", type=int, default=14)
+    parser.add_argument(
+        "--openfake-max-group",
+        type=int,
+        default=None,
+        help="OpenFake shard groups 0-N (default 14; 23 for all_v3/all_v4).",
+    )
     parser.add_argument("--openfake-cap", type=int, default=150_000)
     parser.add_argument("--dfbench-fake-cap", type=int, default=100_000)
     parser.add_argument(
@@ -570,16 +621,24 @@ def main() -> None:
     print(f"manifest out: {od}")
 
     req = args.require_exists
+    if args.openfake_max_group is not None:
+        of_max = args.openfake_max_group
+    elif args.only in {"all_v3", "all_v4"}:
+        of_max = 23
+    else:
+        of_max = _openfake_max_group()
+    os.environ["OPENFAKE_MAX_GROUP"] = str(of_max)
+    print(f"openfake max group: {of_max}")
 
     if args.only in {"openfake", "all"}:
-        df = build_openfake(args.openfake_max_group)
-        path = od / "manifest_openfake_core_0-14.parquet"
+        df = build_openfake(of_max)
+        path = od / f"manifest_openfake_core_0-{of_max}.parquet"
         df.to_parquet(path)
         print(f"wrote {path}")
 
-    if args.only in {"openfake_jpeg", "all_v1", "all"}:
-        df = build_openfake_jpeg(args.openfake_max_group, require_exists=req)
-        path = od / "manifest_openfake_jpeg_0-14.parquet"
+    if args.only in {"openfake_jpeg", "all_v1", "all_v2", "all_v3", "all"}:
+        df = build_openfake_jpeg(of_max, require_exists=req)
+        path = od / f"manifest_openfake_jpeg_0-{of_max}.parquet"
         df.to_parquet(path)
         print(f"wrote {path}")
 
@@ -620,7 +679,9 @@ def main() -> None:
     if args.only in {"all_v1", "all"}:
         if not args.xplainverse_pooled.is_file():
             raise FileNotFoundError(args.xplainverse_pooled)
-        df = build_all_v1(args.xplainverse_pooled, require_exists=req)
+        df = build_all_v1(
+            args.xplainverse_pooled, require_exists=req, openfake_max_group=of_max
+        )
         path = od / "manifest_all_v1.parquet"
         df.to_parquet(path)
         print(f"wrote {path}")
@@ -628,13 +689,29 @@ def main() -> None:
     if args.only in {"all_v2", "all"}:
         if not args.xplainverse_pooled.is_file():
             raise FileNotFoundError(args.xplainverse_pooled)
-        df = build_all_v2(args.xplainverse_pooled, require_exists=req)
+        df = build_all_v2(
+            args.xplainverse_pooled, require_exists=req, openfake_max_group=of_max
+        )
         path = od / "manifest_all_v2.parquet"
         df.to_parquet(path)
         print(f"wrote {path}")
 
-    if args.only in {"all_v4"}:
-        df = build_all_v4(require_exists=req)
+    if args.only in {"all_v3", "all"}:
+        if not args.xplainverse_pooled.is_file():
+            raise FileNotFoundError(args.xplainverse_pooled)
+        df = build_all_v3(
+            args.xplainverse_pooled, require_exists=req, openfake_max_group=of_max
+        )
+        path = od / "manifest_all_v3.parquet"
+        df.to_parquet(path)
+        print(f"wrote {path}")
+
+    if args.only in {"all_v4", "all"}:
+        if not args.xplainverse_pooled.is_file():
+            raise FileNotFoundError(args.xplainverse_pooled)
+        df = build_all_v4(
+            args.xplainverse_pooled, require_exists=req, openfake_max_group=of_max
+        )
         path = od / "manifest_all_v4.parquet"
         df.to_parquet(path)
         print(f"wrote {path}")

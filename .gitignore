@@ -1,8 +1,19 @@
 # Generated ms-swift JSONL (rebuild: python3 dataset/build_swift_jsonl.py)
 dataset/*.jsonl
 
-# Generated Pass-1 classifier manifests (rebuild: build_manifest.py)
-research/experiments/02_pass1_classifier/manifests/
+# Generated Pass-1 classifier manifests (rebuild: build_manifest.py).
+# Submitted training/eval lists are tracked; everything else stays local.
+research/experiments/02_pass1_classifier/manifests/*
+!research/experiments/02_pass1_classifier/manifests/manifest_trainval_pooled.parquet
+!research/experiments/02_pass1_classifier/manifests/manifest_val_holdout.parquet
+!research/experiments/02_pass1_classifier/manifests/manifest_val_holdout_tta.parquet
+!research/experiments/02_pass1_classifier/manifests/manifest_test.parquet
+!research/experiments/02_pass1_classifier/manifests/manifest_test_tta.parquet
+!research/experiments/02_pass1_classifier/manifests/external/
+research/experiments/02_pass1_classifier/manifests/external/*
+!research/experiments/02_pass1_classifier/manifests/external/manifest_all_v3.parquet
+!research/experiments/02_pass1_classifier/manifests/external/manifest_all_v4.parquet
+!research/experiments/02_pass1_classifier/manifests/external/manifest_all_v4_full.parquet
 
 # Python
 __pycache__/

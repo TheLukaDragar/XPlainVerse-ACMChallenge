@@ -79,12 +79,8 @@ def main() -> None:
     parser.add_argument(
         "--test-images-dir",
         type=Path,
-        default=Path(
-            os.environ.get(
-                "TEST_IMAGES_DIR",
-                "/primoz/luka/XPlainVerse/data/XPlainVerse/test/images",
-            )
-        ),
+        default=None,
+        help="default: $TEST_IMAGES_DIR or $XPLAINVERSE_DATA_ROOT/test/images",
     )
     parser.add_argument(
         "--out-dir",
@@ -99,14 +95,26 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    test_dir = args.test_images_dir
+    if test_dir is None:
+        env_test = os.environ.get("TEST_IMAGES_DIR")
+        env_root = os.environ.get("XPLAINVERSE_DATA_ROOT")
+        if env_test:
+            test_dir = Path(env_test)
+        elif env_root:
+            test_dir = Path(env_root) / "test" / "images"
+        else:
+            raise SystemExit(
+                "set --test-images-dir or XPLAINVERSE_DATA_ROOT or TEST_IMAGES_DIR"
+            )
+
     out_dir = args.out_dir or (
         repo_root() / "research/experiments/02_pass1_classifier/manifests"
     )
-    rows = scan_test_images(args.test_images_dir)
+    rows = scan_test_images(test_dir)
 
     write_manifest(rows, out_dir / "manifest_test.parquet", tta=False)
-    if args.tta:
-        write_manifest(rows, out_dir / "manifest_test_tta.parquet", tta=True)
+    write_manifest(rows, out_dir / "manifest_test_tta.parquet", tta=True)
 
 
 if __name__ == "__main__":

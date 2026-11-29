@@ -60,6 +60,8 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     df = pd.read_parquet(args.manifest)
+    if "image_path" in df.columns:
+        df["image_path"] = df["image_path"].astype(str).map(os.path.expandvars)
     df = df.iloc[rank::world].reset_index(drop=True)
     if rank == 0:
         print(f"world={world} total≈{len(df)*world} this_rank={len(df)} img_size={args.image_size}")

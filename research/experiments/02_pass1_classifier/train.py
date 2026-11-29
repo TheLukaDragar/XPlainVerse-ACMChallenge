@@ -146,6 +146,9 @@ def collate_batch(batch):
 
 def load_manifest(path: str, max_rows: int, seed: int) -> pd.DataFrame:
     df = pd.read_parquet(path)
+    if "image_path" in df.columns:
+        df = df.copy()
+        df["image_path"] = df["image_path"].astype(str).map(os.path.expandvars)
     if max_rows > 0 and max_rows < len(df):
         df = df.sample(n=max_rows, random_state=seed).reset_index(drop=True)
     return df

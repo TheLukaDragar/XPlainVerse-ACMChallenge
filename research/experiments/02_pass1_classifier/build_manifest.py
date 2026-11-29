@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Build image-classifier manifests from XPlainVerse VLM jsonls.
+"""Build image-classifier manifests from official XPlainVerse splits.
+
+Prefers ``$XPLAINVERSE_DATA_ROOT/{train,val}/manifest.jsonl``. Falls back to
+v1 ms-swift JSONL (``dataset/train_vlm.jsonl``) if the official root is unset.
 
 Outputs (parquet):
 - manifest_train.parquet               — all 450k train rows
@@ -15,7 +18,7 @@ biasing the model toward the majority (fake) class — which would crush real re
 Schema: image_path, label ("real"/"fake"), label_int (fake=1), sample_id.
 
 Usage:
-  python3 build_manifest.py
+  XPLAINVERSE_DATA_ROOT=/path/to/XPlainVerse python3 build_manifest.py
   CODE_ROOT=/workspace/XPlainVerse-ACMChallenge python3 build_manifest.py
 """
 from __future__ import annotations
@@ -45,21 +48,61 @@ def load_jsonl(path: Path):
                 yield json.loads(line)
 
 
-def build_train(train_vlm: Path, out_dir: Path) -> None:
-    rows = []
-    for r in load_jsonl(train_vlm):
-        label = r["label"]
+def resolve_image(data_root: Path, rel: str) -> Path:
+    path = Path(rel)
+    return path if path.is_absolute() else (data_root / path)
+
+
+def load_official_split(data_root: Path, split: str, val_gt: Path | None = None) -> list[dict]:
+    """Read ``{split}/manifest.jsonl`` under the official data root."""
+    manifest = data_root / split / "manifest.jsonl"
+    if not manifest.is_file():
+        raise FileNotFoundError(manifest)
+    gt: dict[str, str] = {}
+    if val_gt is not None and val_gt.is_file():
+        gt = {r["sample_id"]: r["label"] for r in load_jsonl(val_gt) if "sample_id" in r and "label" in r}
+    rows: list[dict] = []
+    for raw in load_jsonl(manifest):
+        image_rel = raw.get("image_path")
+        if not image_rel:
+            continue
+        sample_id = str(raw.get("sample_id") or Path(str(image_rel)).stem)
+        label = raw.get("label") or gt.get(sample_id)
+        if label not in LABEL2INT:
+            continue
+        img = resolve_image(data_root, str(image_rel))
+        rows.append({
+            "sample_id": sample_id,
+            "image_path": str(img),
+            "label": label,
+            "label_int": LABEL2INT[label],
+        })
+    return rows
+
+
+def load_vlm_jsonl(path: Path, val_gt: Path | None = None) -> list[dict]:
+    gt: dict[str, str] = {}
+    if val_gt is not None and val_gt.is_file():
+        gt = {r["sample_id"]: r["label"] for r in load_jsonl(val_gt) if "sample_id" in r and "label" in r}
+    rows: list[dict] = []
+    for r in load_jsonl(path):
+        sample_id = r.get("sample_id")
+        label = r.get("label") or (gt.get(sample_id) if sample_id else None)
         if label not in LABEL2INT:
             continue
         img = r.get("images", [None])[0]
-        if img is None:
+        if img is None or sample_id is None:
             continue
         rows.append({
-            "sample_id": r["sample_id"],
+            "sample_id": sample_id,
             "image_path": img,
             "label": label,
             "label_int": LABEL2INT[label],
         })
+    return rows
+
+
+def build_train(rows: list[dict], out_dir: Path) -> None:
     df = pd.DataFrame(rows)
     print(f"train: {len(df)} rows; class counts: {df.label.value_counts().to_dict()}")
     df.to_parquet(out_dir / "manifest_train.parquet")
@@ -95,23 +138,7 @@ def build_train(train_vlm: Path, out_dir: Path) -> None:
     df_full.to_parquet(out_dir / "manifest_train_full_balanced.parquet")
 
 
-def build_val(val_infer: Path, val_gt: Path, out_dir: Path) -> None:
-    gt = {r["sample_id"]: r["label"] for r in load_jsonl(val_gt)}
-    rows = []
-    for r in load_jsonl(val_infer):
-        sid = r["sample_id"]
-        gt_label = gt.get(sid)
-        if gt_label not in LABEL2INT:
-            continue
-        img = r.get("images", [None])[0]
-        if img is None:
-            continue
-        rows.append({
-            "sample_id": sid,
-            "image_path": img,
-            "label": gt_label,
-            "label_int": LABEL2INT[gt_label],
-        })
+def build_val(rows: list[dict], out_dir: Path) -> None:
     df = pd.DataFrame(rows)
     print(f"val: {len(df)} rows; class counts: {df.label.value_counts().to_dict()}")
     df.to_parquet(out_dir / "manifest_val.parquet")
@@ -165,20 +192,34 @@ def main() -> None:
     out_dir = Path(os.environ.get("MANIFEST_DIR", root / "research/experiments/02_pass1_classifier/manifests"))
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    train_vlm = Path(os.environ.get("TRAIN_VLM_JSONL", root / "dataset/train_vlm.jsonl"))
-    val_infer = Path(os.environ.get("VAL_INFER_JSONL", root / "dataset/val_vlm_infer.jsonl"))
     val_gt = Path(os.environ.get("VAL_GT_JSONL", root / "evaluation/data/val_ground_truth.jsonl"))
-
-    for path in (train_vlm, val_infer, val_gt):
-        if not path.is_file():
-            raise FileNotFoundError(f"missing input: {path}")
+    data_root_env = os.environ.get("XPLAINVERSE_DATA_ROOT")
+    data_root = Path(data_root_env) if data_root_env else None
+    official_train = data_root / "train" / "manifest.jsonl" if data_root else None
 
     holdout_n = int(os.environ.get("HOLDOUT_N", "1000"))
 
     print(f"code root : {root}")
     print(f"out dir   : {out_dir}")
-    build_train(train_vlm, out_dir)
-    build_val(val_infer, val_gt, out_dir)
+
+    if official_train is not None and official_train.is_file():
+        print(f"source    : official manifests under {data_root}")
+        train_rows = load_official_split(data_root, "train")
+        val_rows = load_official_split(data_root, "val", val_gt)
+    else:
+        train_vlm = Path(os.environ.get("TRAIN_VLM_JSONL", root / "dataset/train_vlm.jsonl"))
+        val_infer = Path(os.environ.get("VAL_INFER_JSONL", root / "dataset/val_vlm_infer.jsonl"))
+        for path in (train_vlm, val_infer, val_gt):
+            if not path.is_file():
+                raise FileNotFoundError(
+                    f"missing input: {path} (set XPLAINVERSE_DATA_ROOT or build v1 JSONL)"
+                )
+        print(f"source    : v1 JSONL {train_vlm}")
+        train_rows = load_vlm_jsonl(train_vlm)
+        val_rows = load_vlm_jsonl(val_infer, val_gt)
+
+    build_train(train_rows, out_dir)
+    build_val(val_rows, out_dir)
     build_trainval_pooled(out_dir, holdout_n)
     print(f"\nmanifests in: {out_dir}")
 
