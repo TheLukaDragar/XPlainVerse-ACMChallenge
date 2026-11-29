@@ -11,6 +11,8 @@ Working notes that motivate the architectural decisions for our XPlainVerse subm
 | `03_zero_shot_experiment.md` | Today's experiment: 6/7 simplicityprevails baselines on XPlainVerse val |
 | `04_strategy.md` | Recommended pipeline + literature support for each design choice |
 | `05_open_questions.md` | Things I claimed without direct experimental support — flagged honestly |
+| `06_xplainverse_dataset.md` | XPlainVerse benchmark refs, scale, tasks; links to saved PDFs in `papers/` |
+| `papers/` | Grand Challenge proposal (OpenReview) + MultiFakeVerse foundation paper (arXiv) |
 | `references.bib` | BibTeX for everything |
 
 ## TL;DR (numbers only)
