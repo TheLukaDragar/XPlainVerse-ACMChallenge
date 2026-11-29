@@ -1,21 +1,37 @@
-# XPlainVerse-ACMChallenge
+# Metric-Aligned Group Relative Policy Optimization for Explainable Deepfake Detection
 
-Code for the University of Ljubljana (FRI / CodaBench **theluka**) system in the
-[ACM Multimedia 2026 Explainable Deepfake Detection Challenge](https://explainable-deepfake-detection.github.io/).
+Official code and checkpoints for the University of Ljubljana (FRI) entry in the
+[ACM Multimedia 2026 XPlainVerse challenge](https://explainable-deepfake-detection.github.io/)
+(CodaBench **theluka**, submission **801131**).
 
-Task: for each image, output `label` (`real` or `fake`), a technical
-`complex_explanation`, and a short `simple_explanation`.
+Luka Dragar, Peter Peer, Vitomir Štruc, Borut Batagelj — MRAC '26, ACM Multimedia Retrieval
+([DOI 10.1145/3840474.3840547](https://doi.org/10.1145/3840474.3840547)).
+Paper: `research/main_camera_ready.tex`.
 
-Published as: Dragar, Peer, Struc, Batagelj. *Metric-Aligned Group Relative
-Policy Optimization for Explainable Deepfake Detection.* MRAC '26.
-DOI [10.1145/3840474.3840547](https://doi.org/10.1145/3840474.3840547).
-Camera-ready: `research/main_camera_ready.tex`.
+| | |
+|---|---|
+| Challenge task | `label`, `complex_explanation`, `simple_explanation` per image |
+| Result | 7th overall (0.791); **1st** complex BERTScore-F1 (0.712) |
+| Weights | [huggingface.co/theluka2](https://huggingface.co/theluka2) |
 
-**Public result:** 7th overall (CodaBench **801131** / `sub7.zip`, overall 0.791),
-**1st** on complex BERTScore-F1 (0.712).
+---
 
-This README is the setup map: repo layout, environments, Docker images, and how
-to prepare every dataset. Scores and checkpoint paths are at the end.
+## Architecture
+
+Predict-then-explain: a vision detector fixes **real/fake**, then GRPO-trained Qwen3-VL models
+produce the complex and (for fakes) simple explanations.
+
+![System architecture — detector, complex VLM, simple compressor](docs/teaser_system_architecture.png)
+
+| Stage | Model | Output |
+|---|---|---|
+| Pass 1 — detection | SigLIP2+DINOv2 MLP + DINOv3-MAC ensemble | `label` |
+| Pass 2 — complex | Qwen3-VL-8B (SFT + metric-aligned GRPO), verdict-conditioned prompts | `complex_explanation` |
+| Pass 3 — simple | Qwen3-VL-8B text-only compressor (SFT + GRPO); real → copy complex | `simple_explanation` |
+
+Vector source: [`docs/teaser_system_architecture.pdf`](docs/teaser_system_architecture.pdf) (paper figure).
+
+Below: repo layout, Docker/Apptainer, dataset prep, training scripts, evaluation.
 
 ---
 
@@ -41,13 +57,17 @@ XPlainVerse-ACMChallenge/
 ├── docker/
 │   ├── Dockerfile              Eval / vLLM image
 │   └── Dockerfile.lj           Lj training image (flash_attn, timm, GRPO)
+├── docs/                       Paper figures (`teaser_system_architecture.*`)
+├── model_cards/                HF README copies (source for theluka2/* models)
 ├── baselines/                  Organizer-style Qwen3-VL / InternVL SFT notes
 ├── notes/ARCHIVE.md            Disk paths, CodaBench IDs, backup list
 └── notes/submissions.md        Submission log
 ```
 
-Generated artifacts (gitignored): `dataset/*.jsonl`, Pass-1 `manifests/`,
-`baseline_models/`, `runs/`, `wandb/`.
+Generated artifacts (gitignored): `dataset/*.jsonl`, most Pass-1 manifests,
+`baseline_models/`, `runs/`, `wandb/`. **Submitted** detector manifests and
+Pass-1 test/holdout lists are tracked under
+`research/experiments/02_pass1_classifier/manifests/` (see §3).
 
 ---
 
@@ -167,10 +187,39 @@ Two different data products:
 
 1. **Images** on disk (official XPlainVerse + optional external sets).
 2. **Lists of those images** -- parquet manifests for the detector, JSONL for
-   the VLMs. The submitted detector lists are in git (zstd parquet). They store
+   the VLMs. The submitted detector lists are in git (zstd parquet) under
+   `research/experiments/02_pass1_classifier/manifests/`. They store
    **absolute** `image_path`s from the machine that built them, so rewrite the
    prefixes (or rebuild) if your data lives elsewhere. Other parquets stay
    gitignored.
+
+Trainers only need `image_path` and `label_int`. Extra columns identify the mix.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `sample_id` | str | Image id (XPlainVerse hash, or a prefixed external id). |
+| `image_path` | str | Absolute path to the JPEG/WebP/PNG. |
+| `label` | str | `real` or `fake`. Missing on unlabeled test. |
+| `label_int` | int | `0` real, `1` fake, `-1` unlabeled (test). |
+| `view` | str | Test/holdout TTA only: `orig` or `flip` (same file; flip is applied at load). |
+| `source` | str | Combined mixes: `xplainverse`, `openfake`, `dfbench`, `sid_set`, `ntire`, `holdout`. |
+| `generator` | str | Optional generator/model tag from the source dataset. |
+| `split` | str | SID-Set `train`/`val`; unused on other sources. |
+| `sid_label` | str | SID-Set fine label (`real` / `full_synthetic` / `tampered`); null elsewhere. |
+| `file_exists` | bool | Present on some mix rows; builders drop missing files with `--require-exists`. |
+
+Tracked files:
+
+| File | Rows | Columns |
+|---|---:|---|
+| `manifest_trainval_pooled.parquet` | 559,000 | `sample_id`, `image_path`, `label`, `label_int` |
+| `manifest_val_holdout.parquet` | 1,000 | same |
+| `manifest_val_holdout_tta.parquet` | 2,000 | + `view` |
+| `manifest_test.parquet` | 200,000 | `sample_id`, `image_path`, `view`, `label_int` |
+| `manifest_test_tta.parquet` | 400,000 | same |
+| `external/manifest_all_v3.parquet` | 2,965,261 | + `source`, `generator`, `file_exists`, `split`, `sid_label` |
+| `external/manifest_all_v4.parquet` | 3,242,904 | same |
+| `external/manifest_all_v4_full.parquet` | 3,243,347 | same (`source=holdout` for the extra 1k) |
 
 Set the roots first:
 
@@ -239,20 +288,25 @@ The 1k holdout is for fusion weights and the 0.360 threshold. Explainers train
 on official **train** only. The detector uses train + the rest of val +
 external mixes.
 
-### 3.2 External detector datasets (optional but used in the paper)
+### 3.2 External datasets for Pass-1 detector training
+
+These are extra labeled images for the **Pass-1 detector only** (SigLIP2-DINOv2
+and DINOv3-MAC). They are not used by the VLM explainers. The submitted
+detector was trained on OpenFake + DFBench + SID-Set (`all_v3`); DINOv3-MAC
+also used NTIRE (`all_v4`).
 
 Download each HuggingFace dump, extract images, then `--only` that source.
 `--require-exists` drops rows whose JPEG is missing (row counts will not match
 ours unless the same files are present).
 
-| Dataset | HF | Size | In the submitted mix? |
+| Dataset | HF | Size | Pass-1 mix |
 |---|---|---|---|
-| OpenFake | `ComplexDataLab/OpenFake` | ~2.5-3.4 TB parquet | yes (v3, v4) |
-| DFBench | `IntMeGroup/DFBench` | ~133 GB | yes, **train** only (436,506) |
-| SID-Set | `saberzl/SID_Set` | ~131 GB | yes, train+val 240k (no HF test) |
-| NTIRE 2026 AIGen | `deepfakesMSU/NTIRE-RobustAIGenDetection-train` | ~114 GB | yes, DINOv3 only (277,643) |
-| GenImage | `ENSTA-U2IS/GenImage` | ~635 GB zips | no |
-| DRCT-2M | -- | -- | no |
+| OpenFake | `ComplexDataLab/OpenFake` | ~2.5-3.4 TB parquet | v3 and v4 |
+| DFBench | `IntMeGroup/DFBench` | ~133 GB | v3 and v4, **train** only (436,506) |
+| SID-Set | `saberzl/SID_Set` | ~131 GB | v3 and v4, train+val 240k (no HF test) |
+| NTIRE 2026 AIGen | `deepfakesMSU/NTIRE-RobustAIGenDetection-train` | ~114 GB | v4 only (277,643) |
+| GenImage | `ENSTA-U2IS/GenImage` | ~635 GB zips | not used |
+| DRCT-2M | -- | -- | not used |
 
 **OpenFake.** Images are bytes inside `core/train-*-of-*.parquet`. Extract, then
 list:
@@ -325,32 +379,136 @@ Writes `baseline_models/pass1/` (gitignored).
 
 ## 4. What we train (after data is ready)
 
+Four models. Two of them only look at the image and output **fake vs real**.
+The other two write text. At test time they run in that order: detect, then
+explain, then shorten the explanation.
+
 ```
-image --> Pass-1 ensemble (SigLIP2-DINOv2 + DINOv3-MAC, fuse 0.6/0.4, thr 0.360)
-       --> Pass-2 Qwen3-VL-8B with hypothetical-real/fake prompt
-       --> compressor Qwen3-VL-8B (text-only) for fake simple explanations
+image
+  --> Pass-1 detectors (image in, p_fake out)
+        SigLIP2-DINOv2 ensemble  on all_v3
+        DINOv3-MAC               on all_v4
+        fuse logits 0.6 DINOv3 + 0.4 ensemble, threshold 0.360
+  --> Pass-2 Qwen3-VL-8B         image + predicted label --> complex_explanation
+  --> compressor Qwen3-VL-8B     complex text only      --> simple_explanation
+                                 (fakes only; reals copy the complex text)
 ```
 
-Launchers (run inside the **training** image):
+Pass-1 does not need the VLM JSONL. Pass-2 and the compressor do not need the
+external detector mixes. Train them on whatever GPUs you have; they only meet
+at inference.
 
-| Stage | Script |
-|---|---|
-| Ensemble on v3 mix | `scripts/run_pass1_ensemble_external_all_warmstart_lj.sh` |
-| DINOv3-MAC on v4 | `scripts/run_pass1_dinov3_mac_lj.sh` |
-| Complex SFT | `scripts/train_vlm_v2_lj.sh` |
-| Complex GRPO | `scripts/train_vlm_v2_grpo_lj.sh` (from SFT ckpt-1655) |
-| Compressor GRPO | `scripts/train_compressor_grpo_lj.sh` |
-| Test TTA / fuse | `scripts/run_dinov3_test_tta_lj.sh`, `scripts/build_fused_detection_submission.py` |
-| Complex 200k | `scripts/run_pass2_test_complex_lj.sh` |
-| Simple | `scripts/run_compressor_test_lj.sh` |
-| Flip-patch labels | `scripts/run_calibrated_resubmit_lj.sh` |
+Use the **training** image from §2 (`docker/Dockerfile.lj`).
 
-GRPO dataset for complex:
+### 4.1 Pass-1 — SigLIP2 + DINOv2 ensemble
+
+Two frozen vision backbones, a small LoRA on each, and a linear head. Input is
+one image. Output is `p_fake`. Trained with focal loss. Validation is the 1k
+holdout parquet from §3.
+
+**Data:** `manifests/external/manifest_all_v3.parquet` (XPlainVerse pool +
+OpenFake 0–23 + DFBench train + SID-Set). Monitor on
+`manifests/manifest_val_holdout.parquet`.
+
+The paper checkpoint was a **warm-start**: first train on XPlainVerse
+`manifest_trainval_pooled.parquet`, then continue on the v3 mix. Launcher
+defaults still point at `all_v1`; set `TRAIN_MANIFEST` to the v3 file.
 
 ```bash
-./scripts/lj_ghcr_image_exec.sh python3 research/experiments/03_grpo/build_grpo_jsonl.py \
-  --in dataset/train_vlm_v2.jsonl --out dataset/train_grpo.jsonl
+# 1) XPlainVerse only (pooled train+val minus holdout)
+bash scripts/run_pass1_ensemble_trainval_scratch_lj.sh
+
+# 2) continue on the submitted mix
+TRAIN_MANIFEST=research/experiments/02_pass1_classifier/manifests/external/manifest_all_v3.parquet \
+INIT_BOMBEK=/path/to/step1/best_ckpt/ckpt.pt \
+  bash scripts/run_pass1_ensemble_external_all_warmstart_lj.sh
 ```
+
+Code: `research/experiments/02_pass1_classifier/train_ensemble.py`.
+
+### 4.2 Pass-1 — DINOv3-MAC
+
+A second detector on a different backbone (DINOv3-Large + MAC head) so fusion
+has something to disagree with. Same holdout for model selection.
+
+**Data:** `manifests/external/manifest_all_v4.parquet` (v3 + NTIRE). The
+launcher defaults to `all_v3`; override it.
+
+```bash
+TRAIN_MANIFEST=research/experiments/02_pass1_classifier/manifests/external/manifest_all_v4.parquet \
+  bash scripts/run_pass1_dinov3_mac_lj.sh
+```
+
+Code: `research/experiments/02_pass1_classifier/train_dinov3_mac.py`.
+DINOv3 weights: §3.4.
+
+At test time, run TTA (`orig` + horizontal `flip` rows in
+`manifest_test_tta.parquet`), then:
+
+```bash
+python3 scripts/build_fused_detection_submission.py
+```
+
+That script is inference, not training. It writes the fused `label` used by
+Pass-2.
+
+### 4.3 Pass-2 — complex explanations (Qwen3-VL-8B)
+
+One LoRA on Qwen3-VL-8B-Instruct. The model sees the **image** and a prompt
+that already contains the Pass-1 label (`prompt_v2.txt`: hypothetical-real /
+hypothetical-fake). It must write a technical paragraph in the organizer
+style.
+
+**Data:** `dataset/train_vlm_v2.jsonl` from §3.1 (official XPlainVerse **train**
+only, not the external mixes). Two stages:
+
+1. **SFT** — imitate the ground-truth complex text (1 epoch, LoRA rank 16,
+   vision tower frozen).
+2. **GRPO** — start from that SFT adapter. Reward is BERTScore-F1 against the
+   GT complex text, plus a light verdict/format term
+   (`research/experiments/03_grpo/grpo_reward.py`).
+
+```bash
+# SFT
+bash scripts/train_vlm_v2_lj.sh
+
+# GRPO jsonl (prompt-only rows + reward columns)
+python3 research/experiments/03_grpo/build_grpo_jsonl.py \
+  --in dataset/train_vlm_v2.jsonl --out dataset/train_grpo.jsonl
+
+# GRPO (set ADAPTERS to the SFT checkpoint)
+ADAPTERS=/path/to/vlm_v2/checkpoint-1655 \
+  bash scripts/train_vlm_v2_grpo_lj.sh
+```
+
+### 4.4 Compressor — simple explanations
+
+Same Qwen3-VL-8B, **text only** (no image). Input is a complex explanation;
+output is a short plain-language sentence. Only **fake** rows: for reals the
+organizer simple text is a copy of complex, so we do not train a compressor
+there.
+
+**Data:** compressor JSONL from `build_swift_jsonl_v2.py`. Again SFT then GRPO.
+GRPO reward is the official simple metric: `0.7·BERT + 0.3·SLE`
+(`research/experiments/03_grpo/compressor_reward.py`).
+
+```bash
+bash scripts/train_compressor_frida.sh          # SFT
+bash scripts/train_compressor_grpo_lj.sh        # GRPO from that SFT adapter
+```
+
+### 4.5 Order
+
+| Order | Train | Needs |
+|---|---|---|
+| 1 | Ensemble on XP pooled, then on `all_v3` | Pass-1 manifests, SigLIP2 + DINOv2 |
+| 1 (parallel) | DINOv3-MAC on `all_v4` | Pass-1 manifests, gated DINOv3 |
+| 2 | Complex SFT → GRPO | `train_vlm_v2.jsonl` |
+| 2 (parallel) | Compressor SFT → GRPO | compressor JSONL |
+| after | Fuse detectors, run Pass-2, compress fakes | the four checkpoints |
+
+Checkpoints from these runs are listed in §6. Do not copy complex text into
+the simple field.
 
 ---
 
@@ -371,19 +529,71 @@ See `evaluation/README.md`. Pipeline on a val slice:
 
 ---
 
-## 6. Final checkpoints (on disk, not in git)
+## 6. Checkpoints (Hugging Face)
 
-Under `$LJ_RUNS_ROOT` (default `~/luka/runs`):
+Weights for the submitted pipeline live on
+**[huggingface.co/theluka2](https://huggingface.co/theluka2)**. Each repo has a
+model card (training data, fusion settings, copy-paste usage). Source copies:
+`model_cards/` in this repository.
 
-| Role | Path |
+**Images for Pass-1** are not on HF (~3 TB across upstream datasets — §3.2).
+Use the official dataset pages plus the tracked parquets in §3 so you train on
+the same rows.
+
+### What to load for inference (CodaBench 801131)
+
+| Step | Use this HF repo |
 |---|---|
-| SigLIP2-DINOv2 (v3 warmstart) | `pass1_ensemble/external_all_v3_warmstart_20260615-105316/best_ckpt/ckpt.pt` |
-| DINOv3-MAC 2-epoch (in sub7) | `pass1_dinov3_mac/dinov3_mac_20260616-205827/best_ckpt/ckpt.pt` |
+| Pass-1 ensemble | [`xplainverse-pass1-siglip2-dinov2`](https://huggingface.co/theluka2/xplainverse-pass1-siglip2-dinov2) |
+| Pass-1 DINOv3-MAC | [`xplainverse-pass1-dinov3-mac`](https://huggingface.co/theluka2/xplainverse-pass1-dinov3-mac) |
+| Fuse logits **0.6 DINOv3 + 0.4 ensemble**, thr **0.360**, test TTA | scripts in §4 |
+| Complex explanation | [`xplainverse-qwen3vl-complex-grpo`](https://huggingface.co/theluka2/xplainverse-qwen3vl-complex-grpo) |
+| Simple explanation (fakes) | [`xplainverse-qwen3vl-compressor-grpo`](https://huggingface.co/theluka2/xplainverse-qwen3vl-compressor-grpo) |
+
+SFT adapters (`*-complex-sft`, `*-compressor-sft`) are training checkpoints only;
+**GRPO** adapters match the public submission.
+
+### All models
+
+| Role | Hugging Face | ~Size | In submission? |
+|---|---|---:|:---:|
+| SigLIP2-DINOv2 on `all_v3` | [`xplainverse-pass1-siglip2-dinov2`](https://huggingface.co/theluka2/xplainverse-pass1-siglip2-dinov2) | 2 GB | yes |
+| DINOv3-MAC on `all_v4` | [`xplainverse-pass1-dinov3-mac`](https://huggingface.co/theluka2/xplainverse-pass1-dinov3-mac) | 1.3 GB | yes |
+| Complex SFT (init for GRPO) | [`xplainverse-qwen3vl-complex-sft`](https://huggingface.co/theluka2/xplainverse-qwen3vl-complex-sft) | 84 MB | no |
+| Complex GRPO | [`xplainverse-qwen3vl-complex-grpo`](https://huggingface.co/theluka2/xplainverse-qwen3vl-complex-grpo) | 84 MB | yes |
+| Compressor SFT | [`xplainverse-qwen3vl-compressor-sft`](https://huggingface.co/theluka2/xplainverse-qwen3vl-compressor-sft) | 167 MB | no |
+| Compressor GRPO | [`xplainverse-qwen3vl-compressor-grpo`](https://huggingface.co/theluka2/xplainverse-qwen3vl-compressor-grpo) | 167 MB | yes |
+
+### Download
+
+```bash
+pip install huggingface_hub
+
+# Pass-1
+huggingface-cli download theluka2/xplainverse-pass1-siglip2-dinov2 ckpt.pt --local-dir ./ckpts/ensemble
+huggingface-cli download theluka2/xplainverse-pass1-dinov3-mac ckpt.pt --local-dir ./ckpts/dinov3
+
+# Pass-2 + compressor (LoRA adapters)
+huggingface-cli download theluka2/xplainverse-qwen3vl-complex-grpo --local-dir ./ckpts/complex_grpo
+huggingface-cli download theluka2/xplainverse-qwen3vl-compressor-grpo --local-dir ./ckpts/compressor_grpo
+```
+
+Point training scripts at the local dirs, or pass the repo id to `PeftModel.from_pretrained`
+/ `hf_hub_download` as in each model card.
+
+### Local backup paths
+
+If you trained on the Lj cluster, the same files may still exist under
+`$LJ_RUNS_ROOT` (default `~/luka/runs`):
+
+| Role | Path under `~/luka/runs/` |
+|---|---|
+| Ensemble v3 | `pass1_ensemble/external_all_v3_warmstart_20260615-105316/best_ckpt/ckpt.pt` |
+| DINOv3-MAC | `pass1_dinov3_mac/dinov3_mac_20260616-205827/best_ckpt/ckpt.pt` |
 | Complex SFT | `vlm_v2/run-20260529-104845/checkpoint-1655` |
 | Complex GRPO | `vlm_v2_grpo/job_48855/checkpoint-26400` |
 | Compressor SFT | `compressor_vl/checkpoint-10000` |
 | Compressor GRPO | `compressor_grpo/20260613-201713/checkpoint-4800` |
-| Public zip | `submission_dinov3fused_036_flippatch/` (CodaBench 801131) |
+| CodaBench zip | `submission_dinov3fused_036_flippatch/` (801131) |
 
-More paths: `notes/ARCHIVE.md`. Submission history: `notes/submissions.md`.
-Cluster training notes: `scripts/LJ_TRAINING.md`.
+Further detail: `notes/ARCHIVE.md`, `notes/submissions.md`, `scripts/LJ_TRAINING.md`.
