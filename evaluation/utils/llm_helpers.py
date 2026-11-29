@@ -89,6 +89,11 @@ def _resolve_torch_dtype(torch_dtype_name):
 
 
 def _extract_message_text(message):
+    """Return assistant final content only (not vLLM/Qwen reasoning trace).
+
+    With ``--reasoning-parser qwen3``, thinking lives in ``message["reasoning"]``;
+    ``content`` should be the JSON payload when ``enable_thinking=false``.
+    """
     content = message.get("content", "")
     if isinstance(content, str):
         return content
@@ -109,6 +114,11 @@ def _extract_message_text(message):
     return str(content)
 
 
+def _qwen_chat_template_kwargs(enable_thinking=False):
+    """Qwen3 chat-template flag (vLLM ``chat_template_kwargs`` / HF ``apply_chat_template``)."""
+    return {"enable_thinking": bool(enable_thinking)}
+
+
 def _vllm_batch_chat_completion(
     model,
     system_prompt,
@@ -118,6 +128,7 @@ def _vllm_batch_chat_completion(
     temperature,
     max_tokens,
     timeout,
+    enable_thinking=False,
 ):
     prompts = list(user_prompts)
     if not prompts:
@@ -135,6 +146,7 @@ def _vllm_batch_chat_completion(
         ],
         "temperature": temperature,
         "max_tokens": max_tokens,
+        "chat_template_kwargs": _qwen_chat_template_kwargs(enable_thinking),
     }
     body = json.dumps(payload).encode("utf-8")
     headers = {
@@ -225,6 +237,7 @@ def chat_completion(
             temperature=temperature,
             max_tokens=max_tokens,
             timeout=timeout,
+            enable_thinking=enable_thinking,
         )[0]
 
     if backend != "openai_compatible":
@@ -239,6 +252,7 @@ def chat_completion(
         ],
         "temperature": temperature,
         "max_tokens": max_tokens,
+        "chat_template_kwargs": _qwen_chat_template_kwargs(enable_thinking),
     }
     body = json.dumps(payload).encode("utf-8")
     headers = {
@@ -319,6 +333,7 @@ def chat_completion_batch(
             temperature=temperature,
             max_tokens=max_tokens,
             timeout=timeout,
+            enable_thinking=enable_thinking,
         )
 
     return [

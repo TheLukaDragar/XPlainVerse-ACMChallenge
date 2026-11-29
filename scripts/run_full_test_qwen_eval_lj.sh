@@ -84,6 +84,7 @@ PY
 }
 
 VLLM_PIDS=()
+CLEANUP_COMPLETE=0
 
 _kill_pid_tree() {
   local pid="$1"
@@ -147,11 +148,14 @@ cleanup_vllm() {
   _kill_vllm_ports
   VLLM_PIDS=()
   _wait_gpus_free 120
+  CLEANUP_COMPLETE=1
 }
 
 on_exit() {
   local code=$?
-  cleanup_vllm
+  if [[ "${CLEANUP_COMPLETE}" != "1" ]]; then
+    cleanup_vllm
+  fi
   if [[ ${code} -eq 0 ]]; then
     write_status "DONE exit=0"
     if [[ -f "${OUT_DIR}/final_scores.json" ]]; then
@@ -326,14 +330,16 @@ if [[ "${PHASE}" == "all" || "${PHASE}" == "qwen" ]]; then
     --shard-dirs $(seq -f "${OUT_DIR}/shard_%g" 0 $((NUM_GPUS - 1))) \
     --output "${OUT_DIR}/intermediate_qwen_scores.json" \
     2>&1 | tee -a "${LOG}"
+  if [[ "${PHASE}" == "qwen" ]]; then
+    write_status "wrote ${OUT_DIR}/intermediate_qwen_scores.json"
+    exit 0
+  fi
 fi
 
 # --- Phase 2: BERT + SLE (no vLLM) ---
 if [[ "${PHASE}" == "all" || "${PHASE}" == "bert" ]]; then
-  if [[ "${PHASE}" == "bert" ]]; then
-    _kill_vllm_ports
-    _wait_gpus_free 60
-  fi
+  _kill_vllm_ports
+  _wait_gpus_free "${PHASE2_GPU_WAIT:-180}"
   write_status "PHASE 2: BERT + SLE (vLLM stopped)"
   EVAL_PIDS=()
   for SHARD in $(seq 0 $((NUM_GPUS - 1))); do
