@@ -21,3 +21,24 @@ scripts/agent_tasks/logs/
 
 # Generated SSH deploy keys (see .github/SSH_GITHUB_SETUP.md)
 .github/local-secrets/
+
+# Local editor / dumps
+.vscode/
+cursor_chat_*.json
+notes/cursor_chat_*
+
+# LaTeX / TAPS local build (keep *.tex and the teaser PDF tracked separately)
+research/*.aux
+research/*.bbl
+research/*.blg
+research/*.fdb_latexmk
+research/*.fls
+research/*.log
+research/*.out
+research/*.synctex.gz
+research/pdflatex*.fls
+research/.viewer_cache/
+research/OVERLEAF FINAL/
+research/ACM_Conference_Proceedings_Primary_Article_Template.zip
+research/taps_mrac26-27/
+research/mrac26-27.zip
