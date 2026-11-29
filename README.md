@@ -58,16 +58,16 @@ XPlainVerse-ACMChallenge/
 │   ├── Dockerfile              Eval / vLLM image
 │   └── Dockerfile.lj           Lj training image (flash_attn, timm, GRPO)
 ├── docs/                       Paper figures (`teaser_system_architecture.*`)
-├── model_cards/                HF README copies (source for theluka2/* models)
+├── model_cards/                HF model card sources (theluka2/*)
+├── dataset_cards/              HF dataset card sources (Pass-1 manifests)
 ├── baselines/                  Organizer-style Qwen3-VL / InternVL SFT notes
 ├── notes/ARCHIVE.md            Disk paths, CodaBench IDs, backup list
 └── notes/submissions.md        Submission log
 ```
 
-Generated artifacts (gitignored): `dataset/*.jsonl`, most Pass-1 manifests,
-`baseline_models/`, `runs/`, `wandb/`. **Submitted** detector manifests and
-Pass-1 test/holdout lists are tracked under
-`research/experiments/02_pass1_classifier/manifests/` (see §3).
+Generated artifacts (gitignored): `dataset/*.jsonl`, Pass-1 manifests
+(**[HF dataset](https://huggingface.co/datasets/theluka2/xplainverse-pass1-manifests)**),
+`baseline_models/`, `runs/`, `wandb/`.
 
 ---
 
@@ -186,12 +186,20 @@ HPC launch helpers (Slurm + Apptainer) are in `scripts/`
 Two different data products:
 
 1. **Images** on disk (official XPlainVerse + optional external sets).
-2. **Lists of those images** -- parquet manifests for the detector, JSONL for
-   the VLMs. The submitted detector lists are in git (zstd parquet) under
-   `research/experiments/02_pass1_classifier/manifests/`. They store
-   **absolute** `image_path`s from the machine that built them, so rewrite the
-   prefixes (or rebuild) if your data lives elsewhere. Other parquets stay
-   gitignored.
+2. **Lists of those images** — parquet manifests for the detector, JSONL for the
+   VLMs. Submitted Pass-1 lists live on Hugging Face
+   [`theluka2/xplainverse-pass1-manifests`](https://huggingface.co/datasets/theluka2/xplainverse-pass1-manifests)
+   (not in git). They store **absolute** `image_path`s from the machine that
+   built them — rewrite prefixes or rebuild if your data lives elsewhere.
+
+   ```bash
+   pip install huggingface_hub
+   huggingface-cli download theluka2/xplainverse-pass1-manifests \
+     --local-dir research/experiments/02_pass1_classifier/manifests \
+     --repo-type dataset
+   ```
+
+   Card source: `dataset_cards/xplainverse-pass1-manifests/README.md`.
 
 Trainers only need `image_path` and `label_int`. Extra columns identify the mix.
 
@@ -208,7 +216,7 @@ Trainers only need `image_path` and `label_int`. Extra columns identify the mix.
 | `sid_label` | str | SID-Set fine label (`real` / `full_synthetic` / `tampered`); null elsewhere. |
 | `file_exists` | bool | Present on some mix rows; builders drop missing files with `--require-exists`. |
 
-Tracked files:
+Files on HF (same layout under `manifests/` after download):
 
 | File | Rows | Columns |
 |---|---:|---|
@@ -537,8 +545,9 @@ model card (training data, fusion settings, copy-paste usage). Source copies:
 `model_cards/` in this repository.
 
 **Images for Pass-1** are not on HF (~3 TB across upstream datasets — §3.2).
-Use the official dataset pages plus the tracked parquets in §3 so you train on
-the same rows.
+Row lists are on
+[`datasets/theluka2/xplainverse-pass1-manifests`](https://huggingface.co/datasets/theluka2/xplainverse-pass1-manifests);
+use those with the official image downloads in §3.
 
 ### What to load for inference (CodaBench 801131)
 
